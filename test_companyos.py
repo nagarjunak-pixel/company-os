@@ -296,3 +296,140 @@ def test_okf_procedure_memory_distillation_and_flask_endpoints():
 
     bad_resp = client.post("/api/procedures/distill", json={"procedure_id": "x", "events": []})
     assert bad_resp.status_code == 400
+
+
+
+def test_version_bound_commit_contracts_and_5field_handoff_envelopes():
+    """v1.2.0 RevGuard commit contracts and 5-field handoff packets prevent clobbers and amnesia."""
+    from company_os.handoff_and_contracts import (
+        VersionBoundCommitContract,
+        sha256_text,
+        validate_handoff_envelope,
+    )
+
+    live = {"src/billing.py": "v1_code"}
+    c_ok = VersionBoundCommitContract.create(
+        agent_id="eng-1",
+        allowed_paths=["src/billing.py"],
+        expected_base_hashes={"src/billing.py": sha256_text("v1_code")},
+        proposed_contents={"src/billing.py": "v2_code"},
+    )
+    v_ok = c_ok.verify_and_commit(live)
+    assert v_ok.accepted is True
+    assert v_ok.new_hashes["src/billing.py"] == sha256_text("v2_code")
+
+    # Stale base revision rejected
+    v_stale = c_ok.verify_and_commit({"src/billing.py": "concurrent_v1_5"})
+    assert v_stale.accepted is False
+    assert v_stale.stale_paths == ("src/billing.py",)
+
+    # Unauthorized path rejected
+    c_unauth = VersionBoundCommitContract.create(
+        agent_id="eng-1",
+        allowed_paths=["src/allowed.py"],
+        expected_base_hashes={},
+        proposed_contents={"src/secret.py": "x"},
+    )
+    assert c_unauth.verify_and_commit({}).unauthorized_paths == ("src/secret.py",)
+
+    # Tampered preview hash rejected
+    tampered = VersionBoundCommitContract(
+        agent_id="eng-1",
+        allowed_paths=("src/billing.py",),
+        expected_base_hashes={"src/billing.py": sha256_text("v1_code")},
+        proposed_contents={"src/billing.py": "v2_code"},
+        preview_diff_sha256="0" * 64,
+    )
+    assert tampered.verify_and_commit(live).accepted is False
+
+    with pytest.raises(ValueError):
+        VersionBoundCommitContract.create(
+            agent_id=" ", allowed_paths=["a"], expected_base_hashes={}, proposed_contents={"a": "1"}
+        )
+    with pytest.raises(ValueError):
+        VersionBoundCommitContract.create(
+            agent_id="eng", allowed_paths=[], expected_base_hashes={}, proposed_contents={"a": "1"}
+        )
+    with pytest.raises(ValueError):
+        VersionBoundCommitContract.create(
+            agent_id="eng", allowed_paths=["a"], expected_base_hashes={}, proposed_contents={}
+        )
+
+    # 5-field handoff packet
+    h_ok = validate_handoff_envelope(
+        from_agent="planner",
+        to_agent="builder",
+        goal_done_criteria="Pass pytest suite with >=95% coverage",
+        hard_constraints=["No mocks", "Latency <= 50ms"],
+        verified_facts=["Schema v2 migrated"],
+        touched_paths_hashes={"src/billing.py": sha256_text("v2_code")},
+        open_risks=["Check edge rounding on JPY"],
+    )
+    assert h_ok.accepted is True
+    assert h_ok.completeness_score == 1.0
+
+    h_incomplete = validate_handoff_envelope(
+        from_agent="planner",
+        to_agent="builder",
+        goal_done_criteria="short",
+        hard_constraints=[],
+        verified_facts=["fact"],
+        touched_paths_hashes={},
+        open_risks=[],
+    )
+    assert h_incomplete.accepted is False
+    assert "hard_constraints" in h_incomplete.missing_or_weak_fields
+
+    with pytest.raises(ValueError):
+        validate_handoff_envelope(
+            from_agent="",
+            to_agent="b",
+            goal_done_criteria="valid criteria text",
+            hard_constraints=["c"],
+            verified_facts=["f"],
+            touched_paths_hashes={"a": "1"},
+            open_risks=["r"],
+        )
+    with pytest.raises(ValueError):
+        validate_handoff_envelope(
+            from_agent="same",
+            to_agent="same",
+            goal_done_criteria="valid criteria text",
+            hard_constraints=["c"],
+            verified_facts=["f"],
+            touched_paths_hashes={"a": "1"},
+            open_risks=["r"],
+        )
+
+    client = app.test_client()
+    r1 = client.post(
+        "/api/contracts/verify-commit",
+        json={
+            "agent_id": "eng-1",
+            "allowed_paths": ["a.py"],
+            "expected_base_hashes": {"a.py": "ABSENT"},
+            "proposed_contents": {"a.py": "print(1)"},
+            "live_store": {},
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.get_json()["accepted"] is True
+
+    assert client.post("/api/contracts/verify-commit", json={"agent_id": ""}).status_code == 400
+
+    r2 = client.post(
+        "/api/handoff/validate",
+        json={
+            "from_agent": "ops",
+            "to_agent": "qa",
+            "goal_done_criteria": "Verify all 12 release gates pass",
+            "hard_constraints": ["Zero downtime"],
+            "verified_facts": ["Staging green"],
+            "touched_paths_hashes": {"a.py": "h1"},
+            "open_risks": ["Monitor memory"],
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.get_json()["accepted"] is True
+
+    assert client.post("/api/handoff/validate", json={"from_agent": "ops", "to_agent": "ops"}).status_code == 400

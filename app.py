@@ -4,6 +4,10 @@ from company_os.config import load_company_config, save_company_config
 from company_os.store import Store
 from company_os.agents import ROSTER, get_agent_by_role
 from company_os.engine import generate_plan, assign_loop, advance_board, compute_kpis
+from company_os.handoff_and_contracts import (
+    VersionBoundCommitContract,
+    validate_handoff_envelope,
+)
 from company_os.shacl_procedure_merge import (
     PropertyShape,
     distill_procedure_memory,
@@ -211,6 +215,54 @@ def api_distill_procedure():
         "distilled_token_count": res.distilled_token_count,
         "token_reduction_ratio": res.token_reduction_ratio,
         "formatted_prompt_block": res.formatted_prompt_block,
+    })
+
+
+@app.route("/api/contracts/verify-commit", methods=["POST"])
+def api_verify_commit_contract():
+    payload = request.get_json(silent=True) or {}
+    try:
+        contract = VersionBoundCommitContract.create(
+            agent_id=str(payload.get("agent_id", "")),
+            allowed_paths=payload.get("allowed_paths", []),
+            expected_base_hashes=payload.get("expected_base_hashes", {}),
+            proposed_contents=payload.get("proposed_contents", {}),
+        )
+        verdict = contract.verify_and_commit(payload.get("live_store", {}))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify({
+        "accepted": verdict.accepted,
+        "reason": verdict.reason,
+        "stale_paths": list(verdict.stale_paths),
+        "unauthorized_paths": list(verdict.unauthorized_paths),
+        "new_hashes": verdict.new_hashes,
+        "preview_diff_sha256": contract.preview_diff_sha256,
+    })
+
+
+@app.route("/api/handoff/validate", methods=["POST"])
+def api_validate_handoff():
+    payload = request.get_json(silent=True) or {}
+    try:
+        res = validate_handoff_envelope(
+            from_agent=str(payload.get("from_agent", "")),
+            to_agent=str(payload.get("to_agent", "")),
+            goal_done_criteria=str(payload.get("goal_done_criteria", "")),
+            hard_constraints=payload.get("hard_constraints", []),
+            verified_facts=payload.get("verified_facts", []),
+            touched_paths_hashes=payload.get("touched_paths_hashes", {}),
+            open_risks=payload.get("open_risks", []),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify({
+        "accepted": res.accepted,
+        "completeness_score": res.completeness_score,
+        "missing_or_weak_fields": list(res.missing_or_weak_fields),
+        "envelope_sha256": res.envelope_sha256,
     })
 
 if __name__ == "__main__":

@@ -78,6 +78,11 @@ python3 -m pytest test_companyos.py -v
 
 ---
 
+## v1.2.0 — Version-Bound Commit Contracts & 5-Field Multi-Agent Handoff Envelopes (`company_os/handoff_and_contracts.py`)
+
+- **Version-Bound Optimistic-Concurrency Commit Contracts (`VersionBoundCommitContract`, `POST /api/contracts/verify-commit`, `arXiv:2611.40161`):** Pins multi-agent writes to `(expected_base_hashes, allowed_paths, preview_diff_sha256)` so concurrent workers never overwrite newer repository or store revisions (`0` stale-read clobbers).
+- **5-Field Handoff Constraint Envelopes (`validate_handoff_envelope`, `POST /api/handoff/validate`, `arXiv:2612.01514`):** Enforces explicit `goal_done_criteria`, `hard_constraints`, `verified_facts`, `touched_paths_hashes`, and `open_risks` on role-to-role handoffs to prevent mid-task constraint amnesia.
+
 ## v1.1.0 — SHACL 3-Way Knowledge-Graph Merge & OKF Procedure Memory (`company_os/shacl_procedure_merge.py`)
 
 - **SHACL Shape-Bounded 3-Way Merge (`shacl_three_way_merge`, `POST /api/merge-graph`, `arXiv:2611.34870`):** Canonicalizes entity aliases across concurrent multi-agent graph branches, auto-merges multi-valued set additions and removals without human prompts, and escalates only true functional/cardinality violations (`max_count` / `min_count`).
