@@ -8,6 +8,12 @@ from company_os.handoff_and_contracts import (
     VersionBoundCommitContract,
     validate_handoff_envelope,
 )
+from company_os.migration_and_interrupt_gate import (
+    MigrationEditClusterer,
+    MixedInitiativeInterruptGate,
+    RepoMigrationEdit,
+    WebhookSignalEvent,
+)
 from company_os.shacl_procedure_merge import (
     PropertyShape,
     distill_procedure_memory,
@@ -263,6 +269,95 @@ def api_validate_handoff():
         "completeness_score": res.completeness_score,
         "missing_or_weak_fields": list(res.missing_or_weak_fields),
         "envelope_sha256": res.envelope_sha256,
+    })
+
+
+@app.route("/api/migrations/cluster", methods=["POST"])
+def api_cluster_migrations():
+    payload = request.get_json(silent=True) or {}
+    try:
+        max_wip = int(payload.get("max_open_prs_per_stream", 2))
+        clusterer = MigrationEditClusterer(max_open_prs_per_stream=max_wip)
+        raw_edits = payload.get("edits", [])
+        edits = [
+            RepoMigrationEdit(
+                repo_name=str(e.get("repo_name", "")),
+                workstream=str(e.get("workstream", "")),
+                file_path=str(e.get("file_path", "src/app.py")),
+                before_code=str(e.get("before_code", "")),
+                after_code=str(e.get("after_code", "")),
+                tests_passed=bool(e.get("tests_passed", True)),
+            )
+            for e in raw_edits
+        ]
+        rep = clusterer.cluster_and_schedule(
+            edits,
+            open_prs_by_stream=payload.get("open_prs_by_stream", {}),
+            approved_cluster_ids=payload.get("approved_cluster_ids"),
+        )
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify({
+        "total_edits": rep.total_edits,
+        "cluster_count": rep.cluster_count,
+        "compression_ratio": rep.compression_ratio,
+        "dispatched_pr_count": rep.dispatched_pr_count,
+        "queued_backpressure_count": rep.queued_backpressure_count,
+        "blocked_failing_count": rep.blocked_failing_count,
+        "clusters": [
+            {
+                "cluster_id": c.cluster_id,
+                "edit_count": c.edit_count,
+                "repositories": list(c.repositories),
+                "representative_repo": c.representative_repo,
+            }
+            for c in rep.clusters
+        ],
+        "schedule": [
+            {
+                "repo_name": s.repo_name,
+                "workstream": s.workstream,
+                "cluster_id": s.cluster_id,
+                "status": s.status,
+            }
+            for s in rep.schedule
+        ],
+    })
+
+
+@app.route("/api/interrupts/evaluate", methods=["POST"])
+def api_evaluate_interrupts():
+    payload = request.get_json(silent=True) or {}
+    try:
+        threshold = float(payload.get("min_utility_threshold", 1.0))
+        gate = MixedInitiativeInterruptGate(min_utility_threshold=threshold)
+        raw_events = payload.get("events", [])
+        events = [
+            WebhookSignalEvent(
+                event_id=str(ev.get("event_id", "")),
+                event_type=str(ev.get("event_type", "webhook")),
+                changed_lines=int(ev.get("changed_lines", 0)),
+                touches_contract_surface=bool(ev.get("touches_contract_surface", False)),
+                ci_failed=bool(ev.get("ci_failed", False)),
+                expected_benefit=float(ev.get("expected_benefit", 0.0)),
+                p_helpful=float(ev.get("p_helpful", 0.0)),
+                fp_cost=float(ev.get("fp_cost", 1.0)),
+                target_channel=str(ev.get("target_channel", "principal-outbox")),
+            )
+            for ev in raw_events
+        ]
+        rep = gate.evaluate_batch(events)
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify({
+        "total_events": rep.total_events,
+        "gpu_wakeups": rep.gpu_wakeups,
+        "zero_gpu_filtered": rep.zero_gpu_filtered,
+        "gpu_wakeup_savings_ratio": rep.gpu_wakeup_savings_ratio,
+        "staged_outbox_count": rep.staged_outbox_count,
+        "silent_log_count": rep.silent_log_count,
     })
 
 if __name__ == "__main__":

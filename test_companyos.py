@@ -433,3 +433,149 @@ def test_version_bound_commit_contracts_and_5field_handoff_envelopes():
     assert r2.get_json()["accepted"] is True
 
     assert client.post("/api/handoff/validate", json={"from_agent": "ops", "to_agent": "ops"}).status_code == 400
+
+
+def test_v1_3_migration_clusterer_and_weak_proxy_interrupt_gate():
+    """v1.3.0 Compose-style edit clustering, WIP<=2 backpressure, and WeakProxy interrupt math."""
+    from company_os.migration_and_interrupt_gate import (
+        MigrationEditClusterer,
+        MixedInitiativeInterruptGate,
+        RepoMigrationEdit,
+        WebhookSignalEvent,
+    )
+
+    with pytest.raises(ValueError):
+        MigrationEditClusterer(max_open_prs_per_stream=0)
+
+    clusterer = MigrationEditClusterer(max_open_prs_per_stream=2)
+    with pytest.raises(ValueError):
+        clusterer.cluster_and_schedule([])
+    with pytest.raises(ValueError):
+        clusterer.cluster_and_schedule(
+            [RepoMigrationEdit("", "payments", "a.py", "x = 1", "x = 2")]
+        )
+
+    edits = [
+        RepoMigrationEdit(
+            repo_name=f"svc-{i}",
+            workstream="payments",
+            file_path="src/tls_client.py",
+            before_code=f'conn_{i} = tls.connect("host-{i}", timeout={10 + i})',
+            after_code=f'conn_{i} = tls.connect("host-{i}", pqc=ml_kem, timeout={10 + i})',
+            tests_passed=(i != 3),
+        )
+        for i in range(5)
+    ]
+    # Duplicate file edit in svc-0 should share the same repo PR slot
+    edits.append(
+        RepoMigrationEdit(
+            repo_name="svc-0",
+            workstream="payments",
+            file_path="src/secondary.py",
+            before_code='aux = tls.connect("aux", timeout=5)',
+            after_code='aux = tls.connect("aux", pqc=ml_kem, timeout=5)',
+            tests_passed=True,
+        )
+    )
+
+    rep = clusterer.cluster_and_schedule(edits, open_prs_by_stream={"payments": 0})
+    assert rep.total_edits == 6
+    assert rep.cluster_count == 1
+    assert rep.compression_ratio > 0.80
+    assert rep.dispatched_pr_count == 2
+    assert rep.queued_backpressure_count == 2
+    assert rep.blocked_failing_count == 1
+
+    # Unapproved cluster blocks dispatch
+    rep_unapproved = clusterer.cluster_and_schedule(edits[:1], approved_cluster_ids=["CLUST-OTHER"])
+    assert rep_unapproved.blocked_failing_count == 1
+
+    with pytest.raises(ValueError):
+        MixedInitiativeInterruptGate(allowed_channels=[])
+
+    gate = MixedInitiativeInterruptGate(min_utility_threshold=1.5)
+    with pytest.raises(ValueError):
+        gate.evaluate_batch([])
+    with pytest.raises(ValueError):
+        gate.evaluate_event(
+            WebhookSignalEvent("e1", "webhook", 10, True, False, 5.0, 1.5, 1.0)
+        )
+    with pytest.raises(ValueError):
+        gate.evaluate_event(
+            WebhookSignalEvent("e2", "webhook", 10, True, False, -1.0, 0.5, 1.0)
+        )
+
+    batch = gate.evaluate_batch(
+        [
+            WebhookSignalEvent("ev-1", "heartbeat", 0, False, False, 0.0, 0.0, 1.0),
+            WebhookSignalEvent("ev-2", "lockfile_bump", 8, False, False, 0.5, 0.2, 2.0),
+            WebhookSignalEvent("ev-3", "contract_break", 45, True, True, 10.0, 0.8, 2.0),
+            WebhookSignalEvent("ev-4", "minor_drift", 30, False, False, 2.0, 0.3, 3.0),
+            WebhookSignalEvent(
+                "ev-5",
+                "contract_break",
+                40,
+                True,
+                True,
+                10.0,
+                0.9,
+                1.0,
+                target_channel="unapproved-public-slack",
+            ),
+        ]
+    )
+    assert batch.total_events == 5
+    assert batch.zero_gpu_filtered == 2
+    assert batch.gpu_wakeups == 3
+    assert batch.staged_outbox_count == 1
+    assert batch.silent_log_count == 2
+
+    client = app.test_client()
+    r_clust = client.post(
+        "/api/migrations/cluster",
+        json={
+            "max_open_prs_per_stream": 2,
+            "edits": [
+                {
+                    "repo_name": "repo-a",
+                    "workstream": "core",
+                    "file_path": "a.py",
+                    "before_code": "client.request(1)",
+                    "after_code": "client.request(1, verify=True)",
+                },
+                {
+                    "repo_name": "repo-b",
+                    "workstream": "core",
+                    "file_path": "b.py",
+                    "before_code": "client.request(2)",
+                    "after_code": "client.request(2, verify=True)",
+                },
+            ],
+        },
+    )
+    assert r_clust.status_code == 200
+    assert r_clust.get_json()["cluster_count"] == 1
+    assert client.post("/api/migrations/cluster", json={"edits": []}).status_code == 400
+
+    r_int = client.post(
+        "/api/interrupts/evaluate",
+        json={
+            "min_utility_threshold": 1.0,
+            "events": [
+                {"event_id": "1", "event_type": "heartbeat", "changed_lines": 0},
+                {
+                    "event_id": "2",
+                    "event_type": "ci_regression",
+                    "changed_lines": 50,
+                    "ci_failed": True,
+                    "expected_benefit": 8.0,
+                    "p_helpful": 0.9,
+                    "fp_cost": 2.0,
+                },
+            ],
+        },
+    )
+    assert r_int.status_code == 200
+    assert r_int.get_json()["staged_outbox_count"] == 1
+    assert client.post("/api/interrupts/evaluate", json={"events": []}).status_code == 400
+

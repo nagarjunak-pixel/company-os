@@ -1,7 +1,7 @@
 # CompanyOS — Config-Driven Multi-Agent Operations Runtime
 
 [![CompanyOS CI](https://github.com/nagarjunak-pixel/company-os/actions/workflows/ci.yml/badge.svg)](https://github.com/nagarjunak-pixel/company-os/actions/workflows/ci.yml)
-[![Release v1.1.0](https://img.shields.io/badge/release-v1.1.0-1f6feb.svg)](https://github.com/nagarjunak-pixel/company-os/releases/tag/v1.1.0)
+[![Release v1.3.0](https://img.shields.io/badge/release-v1.3.0-1f6feb.svg)](https://github.com/nagarjunak-pixel/company-os/releases/tag/v1.3.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **CompanyOS** is a lightweight Python and Flask runtime that models multi-department operational planning, task delegation, Kanban execution, SHACL shape-bounded 3-way knowledge merges, and financial KPI tracking across seven role-scoped agents configured via a single `company.json` manifest.
@@ -77,6 +77,11 @@ python3 -m pytest test_companyos.py -v
 ```
 
 ---
+
+## v1.3.0 — Contract-Driven Multi-Repo Migration Clusterer & Mixed-Initiative `WeakProxy` Gate (`company_os/migration_and_interrupt_gate.py`)
+
+- **Multi-Repo Migration Edit Clusterer (`MigrationEditClusterer`, `POST /api/migrations/cluster`, `arXiv:2612.06202`):** Normalizes cross-repository transformation hunks into canonical structural signatures for batch principal review while enforcing per-workstream pull request WIP backpressure (`max_open_prs_per_stream=2`).
+- **Mixed-Initiative `WeakProxy` Interrupt Gate (`MixedInitiativeInterruptGate`, `POST /api/interrupts/evaluate`):** Filters routine heartbeats and lockfile bumps on CPU at zero GPU cost, and stages notifications into a permissioned outbox only when expected utility `expected_benefit * p_helpful - (1 - p_helpful) * fp_cost` clears `min_utility_threshold`.
 
 ## v1.2.0 — Version-Bound Commit Contracts & 5-Field Multi-Agent Handoff Envelopes (`company_os/handoff_and_contracts.py`)
 
